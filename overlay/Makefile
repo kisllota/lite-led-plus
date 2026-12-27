@@ -11,21 +11,27 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE	:=	Lite-LED+
 APP_AUTHOR	:=	tsarevrar
-APP_VERSION	:=	1.1.0
+APP_VERSION	:=	1.2.0
 
 TARGET		:=	lite-led-plus
 BUILD		:=	build
 PRODUCTS	:=	../products/overlay
 SOURCES		:=	source
 DATA		:=	data
-INCLUDES	:=	include libs/libtesla/include
+
+ifneq ($(wildcard $(TOPDIR)/libs/libultrahand/include/tesla.hpp),)
+	INCLUDES := include libs/libultrahand/include
+else
+	INCLUDES := include libs/libtesla/include
+endif
 
 NO_ICON		:=  1
 
+DEFINES	:=	-DAPP_VERSION=\"$(APP_VERSION)\"
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	-g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__
-CXXFLAGS	:= $(CFLAGS) -fno-exceptions -std=c++20
+CXXFLAGS	:= $(CFLAGS) -fno-exceptions -std=c++20 -Wno-unused-function -Wno-deprecated-declarations
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
 LIBS	:= -lnx
@@ -88,7 +94,7 @@ DEPENDS	:=	$(OFILES:.o=.d)
 
 all	:	 $(OUTPUT).ovl
 
-$(OUTPUT).ovl		:	$(OUTPUT).elf $(OUTPUT).nacp 
+$(OUTPUT).ovl		:	$(OUTPUT).elf $(OUTPUT).nacp
 	@elf2nro $< $@ $(NROFLAGS)
 	@echo "built ... $(notdir $(OUTPUT).ovl)"
 

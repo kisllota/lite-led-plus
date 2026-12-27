@@ -292,8 +292,8 @@ static int readSocTempC(void) {
     if (g_i2cReady) {
         u8 reg = 0x01; // TMP451 remote (SoC) integer register
         u8 val = 0;
-        if (R_SUCCEEDED(i2cSessionSendAuto(&g_tmp451, &reg, 1, I2cTransactionOption_All)) &&
-            R_SUCCEEDED(i2cSessionReceiveAuto(&g_tmp451, &val, 1, I2cTransactionOption_All))) {
+        if (R_SUCCEEDED(i2csessionSendAuto(&g_tmp451, &reg, 1, I2cTransactionOption_All)) &&
+            R_SUCCEEDED(i2csessionReceiveAuto(&g_tmp451, &val, 1, I2cTransactionOption_All))) {
             int t = g_tmp451Extended ? ((int)val - 64) : (int)val;
             if (t >= 5 && t <= 105) return t;
         }
@@ -368,8 +368,8 @@ void __appInit(void) {
             g_i2cReady = true;
             u8 cfgReg = 0x03;
             u8 cfgVal = 0;
-            if (R_SUCCEEDED(i2cSessionSendAuto(&g_tmp451, &cfgReg, 1, I2cTransactionOption_All)) &&
-                R_SUCCEEDED(i2cSessionReceiveAuto(&g_tmp451, &cfgVal, 1, I2cTransactionOption_All))) {
+            if (R_SUCCEEDED(i2csessionSendAuto(&g_tmp451, &cfgReg, 1, I2cTransactionOption_All)) &&
+                R_SUCCEEDED(i2csessionReceiveAuto(&g_tmp451, &cfgVal, 1, I2cTransactionOption_All))) {
                 g_tmp451Extended = (cfgVal & 0x04) != 0;
             }
         } else {
@@ -414,7 +414,7 @@ void __appExit(void) {
     }
 
     if (g_pmReady) { pminfoExit(); pmdmntExit(); g_pmReady = false; }
-    if (g_i2cReady) { i2cSessionClose(&g_tmp451); i2cExit(); g_i2cReady = false; }
+    if (g_i2cReady) { i2csessionClose(&g_tmp451); i2cExit(); g_i2cReady = false; }
     if (g_tsReady) { tsExit(); g_tsReady = false; }
     if (g_timeReady) { timeExit(); g_timeReady = false; }
     if (g_lblReady) { lblExit(); g_lblReady = false; }

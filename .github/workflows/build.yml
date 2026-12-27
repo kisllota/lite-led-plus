@@ -22,6 +22,7 @@ jobs:
           docker run --rm -v ${{ github.workspace }}:/workspace -w /workspace devkitpro/devkita64:latest /bin/bash -c "
             set -e
             export DEVKITPRO=/opt/devkitpro
+            dkp-pacman -Sy --noconfirm --needed switch-curl switch-zlib switch-minizip switch-mbedtls
             make -C sysmodule clean && make -C sysmodule
             make -C overlay clean && make -C overlay
           "

@@ -18,23 +18,20 @@ BUILD		:=	build
 PRODUCTS	:=	../products/overlay
 SOURCES		:=	source
 DATA		:=	data
-
-ifneq ($(wildcard $(TOPDIR)/libs/libultrahand/include/tesla.hpp),)
-	INCLUDES := include libs/libultrahand/include
-else
-	INCLUDES := include libs/libtesla/include
-endif
+INCLUDES	:=	include
 
 NO_ICON		:=  1
 
-DEFINES	:=	-DAPP_VERSION=\"$(APP_VERSION)\"
-ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
-CFLAGS	:=	-g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES)
+include $(TOPDIR)/libs/libultrahand/ultrahand.mk
+
+DEFINES	:=	-DAPP_VERSION=\"$(APP_VERSION)\" -DUSING_WIDGET_DIRECTIVE=1
+ARCH	:=	-march=armv8-a+simd+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+CFLAGS	:=	-g -Wall -Os -ffunction-sections -fdata-sections $(ARCH) $(DEFINES)
 CFLAGS	+=	$(INCLUDE) -D__SWITCH__
-CXXFLAGS	:= $(CFLAGS) -fno-exceptions -std=c++20 -Wno-unused-function -Wno-deprecated-declarations
+CXXFLAGS	:= $(CFLAGS) -fno-exceptions -fno-rtti -std=c++23 -Wno-unused-function -Wno-deprecated-declarations -Wno-dangling-else
 ASFLAGS	:=	-g $(ARCH)
-LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
-LIBS	:= -lnx
+LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--gc-sections -Wl,--as-needed
+LIBS	:= -lcurl -lz -lminizip -lmbedtls -lmbedx509 -lmbedcrypto -lnx
 
 LIBDIRS	:= $(PORTLIBS) $(LIBNX)
 
@@ -96,7 +93,8 @@ all	:	 $(OUTPUT).ovl
 
 $(OUTPUT).ovl		:	$(OUTPUT).elf $(OUTPUT).nacp
 	@elf2nro $< $@ $(NROFLAGS)
-	@echo "built ... $(notdir $(OUTPUT).ovl)"
+	@printf 'ULTR' >> $@
+	@echo "built ... $(notdir $(OUTPUT).ovl) (with ULTR signature)"
 
 $(OUTPUT).elf	:	$(OFILES)
 $(OFILES_SRC)	: $(HFILES_BIN)

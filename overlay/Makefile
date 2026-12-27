@@ -22,7 +22,15 @@ INCLUDES	:=	include
 
 NO_ICON		:=  1
 
-include $(TOPDIR)/libs/libultrahand/ultrahand.mk
+ifneq ($(wildcard $(TOPDIR)/libs/libultrahand/ultrahand.mk),)
+	include $(TOPDIR)/libs/libultrahand/ultrahand.mk
+else
+	INCLUDES += $(patsubst $(TOPDIR)/%,%,$(wildcard $(TOPDIR)/libs/libultrahand/include)) \
+	            $(patsubst $(TOPDIR)/%,%,$(wildcard $(TOPDIR)/libs/libultrahand/libtesla/include)) \
+	            $(patsubst $(TOPDIR)/%,%,$(wildcard $(TOPDIR)/libs/libultrahand/libultra/include)) \
+	            $(patsubst $(TOPDIR)/%,%,$(wildcard $(TOPDIR)/libs/libultrahand/common/include))
+	SOURCES  += $(patsubst $(TOPDIR)/%,%,$(wildcard $(TOPDIR)/libs/libultrahand/libultra/source))
+endif
 
 DEFINES	:=	-DAPP_VERSION=\"$(APP_VERSION)\" -DUSING_WIDGET_DIRECTIVE=1
 ARCH	:=	-march=armv8-a+simd+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
@@ -31,7 +39,7 @@ CFLAGS	+=	$(INCLUDE) -D__SWITCH__
 CXXFLAGS	:= $(CFLAGS) -fno-exceptions -fno-rtti -std=c++23 -Wno-unused-function -Wno-deprecated-declarations -Wno-dangling-else
 ASFLAGS	:=	-g $(ARCH)
 LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map) -Wl,--gc-sections -Wl,--as-needed
-LIBS	:= -lcurl -lz -lminizip -lmbedtls -lmbedx509 -lmbedcrypto -lnx
+LIBS	:= -lcurl -lz -lmbedtls -lmbedx509 -lmbedcrypto -lnx
 
 LIBDIRS	:= $(PORTLIBS) $(LIBNX)
 

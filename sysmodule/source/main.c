@@ -14,8 +14,9 @@
 
 #define LITE_THREAD_STACK_SIZE 0x4000
 #define LITE_TICK_NS 2000000ULL          // 2 ms per PWM delta-sigma tick (500 Hz)
+#define LITE_IDLE_TICK_NS 50000000ULL    // 50 ms when static (Off / 100% Solid)
 #define LITE_BREATHE_PERIOD_TICKS 1000U  // 2.0 seconds at 2 ms/tick
-#define LITE_BLINK_PERIOD_TICKS 500U    // 1.0 second at 2 ms/tick
+#define LITE_BLINK_PERIOD_TICKS 500U     // 1.0 second at 2 ms/tick
 #define LITE_DIM_BRIGHTNESS 85U
 #define LITE_FULL_BRIGHTNESS 255U
 
@@ -38,25 +39,8 @@ static bool sysmoduleRunning = true;
 static bool isLite = false;
 static SelectedMode selectedMode = SelectedMode_Custom;
 
-// Light Control / Backlight Service (lbl)
 static bool g_lblReady = false;
 
-// Hardware IPC: nn::led::detail::IManager & IController (PMC hardware driver for SC7 deep sleep)
-typedef struct {
-    Service s;
-} LedManager;
-
-typedef struct {
-    Service s;
-} LedController;
-
-static LedManager g_ledManager;
-static LedController g_ledController;
-static bool g_hwLedReady = false;
-static bool g_hwLedActive = false;
-static int g_lastHwMode = 0;
-
-// Unified GPIO Hardware Backend
 static GpioPadSession liteGpioSession;
 static bool liteGpioServiceReady = false;
 static bool liteBackendReady = false;
@@ -64,6 +48,7 @@ static bool liteBackendReady = false;
 static Thread liteThread;
 static bool liteThreadStarted = false;
 static volatile bool liteThreadRunning = false;
+static volatile bool liteReinitRequested = false;
 static volatile u32 liteAnimMode = LiteAnimMode_Off;
 static volatile u8 liteTargetBrightness = 0;
 
@@ -81,59 +66,6 @@ static void logDebug(const char* format, ...) {
         va_end(args);
         fputc('\n', logFile);
         fclose(logFile);
-    }
-}
-
-// Low-level IPC commands for nn::led (hardware PMC execution during deep sleep)
-static Result hwLedStart(void) {
-    if (!g_hwLedReady) return -1;
-    return serviceDispatch(&g_ledController.s, 0);
-}
-
-static Result hwLedStop(void) {
-    if (!g_hwLedReady) return -1;
-    return serviceDispatch(&g_ledController.s, 1);
-}
-
-static Result hwLedSetMode(u32 mode) {
-    if (!g_hwLedReady) return -1;
-    return serviceDispatchIn(&g_ledController.s, 2, mode);
-}
-
-static Result initHwLed(void) {
-    if (!isLite) return -1;
-    Result rc = smGetService(&g_ledManager.s, "led");
-    if (R_FAILED(rc)) {
-        logDebug("smGetService('led') failed: 0x%X", rc);
-        return rc;
-    }
-
-    (void)serviceConvertToDomain(&g_ledManager.s);
-
-    u32 deviceCode = LITE_DEVICE_CODE;
-    rc = serviceDispatchIn(&g_ledManager.s, 0, deviceCode,
-        .out_num_objects = 1,
-        .out_objects = &g_ledController.s,
-    );
-    if (R_FAILED(rc)) {
-        logDebug("OpenController(0x35000065) failed: 0x%X", rc);
-        serviceClose(&g_ledManager.s);
-        return rc;
-    }
-
-    g_hwLedReady = true;
-    logDebug("SUCCESS: nn::led hardware PMC controller hooked for deep sleep!");
-    return 0;
-}
-
-static void exitHwLed(void) {
-    if (g_hwLedReady) {
-        hwLedStop();
-        serviceClose(&g_ledController.s);
-        serviceClose(&g_ledManager.s);
-        g_hwLedReady = false;
-        g_hwLedActive = false;
-        g_lastHwMode = 0;
     }
 }
 
@@ -215,8 +147,6 @@ void __appExit(void) {
         liteThreadStarted = false;
     }
 
-    exitHwLed();
-
     if (liteGpioServiceReady) {
         gpioPadSetValue(&liteGpioSession, GpioValue_Low);
         gpioPadClose(&liteGpioSession);
@@ -242,7 +172,6 @@ void __appExit(void) {
 }
 #endif
 
-// Robust Self-Healing GPIO Session Backend (reclaims hardware Pinmux)
 static Result initLiteBackend(void) {
     if (liteGpioServiceReady) {
         gpioPadClose(&liteGpioSession);
@@ -283,15 +212,13 @@ static Result liteSetGpioLevel(bool on) {
 
     Result rc = gpioPadSetValue(&liteGpioSession, on ? GpioValue_High : GpioValue_Low);
     if (R_FAILED(rc)) {
-        // Auto-recovery: if session drops during USB power state transition, reconnect
-        logDebug("GPIO write failed (0x%X), attempting session recovery...", rc);
+        logDebug("GPIO write failed (0x%X), recovering session...", rc);
         initLiteBackend();
         rc = gpioPadSetValue(&liteGpioSession, on ? GpioValue_High : GpioValue_Low);
     }
     return rc;
 }
 
-// Flicker-Free First-Order Delta-Sigma Software PWM Engine (Active Screen)
 static void liteThreadMain(void* arg) {
     (void)arg;
     u32 phase = 0;
@@ -299,6 +226,13 @@ static void liteThreadMain(void* arg) {
     bool lastGpioLevel = false;
 
     while (liteThreadRunning) {
+        if (liteReinitRequested) {
+            liteReinitRequested = false;
+            initLiteBackend();
+            lastGpioLevel = false;
+            accumulator = 0;
+        }
+
         u32 mode = liteAnimMode;
         u8 targetBrightness = liteTargetBrightness;
         u8 currentBrightness = 0;
@@ -339,7 +273,6 @@ static void liteThreadMain(void* arg) {
                 break;
         }
 
-        // Delta-Sigma Modulation
         bool nextGpioLevel = false;
         if (currentBrightness == 0) {
             nextGpioLevel = false;
@@ -357,13 +290,14 @@ static void liteThreadMain(void* arg) {
             }
         }
 
-        // Minimal IPC calls: only update hardware pin if logical value actually flipped
         if (nextGpioLevel != lastGpioLevel) {
             liteSetGpioLevel(nextGpioLevel);
             lastGpioLevel = nextGpioLevel;
         }
 
-        svcSleepThread(LITE_TICK_NS);
+        bool isStatic = (mode == LiteAnimMode_Off) ||
+                        (mode == LiteAnimMode_Solid && (targetBrightness == 0 || targetBrightness >= 255));
+        svcSleepThread(isStatic ? LITE_IDLE_TICK_NS : LITE_TICK_NS);
     }
 
     liteSetGpioLevel(false);
@@ -424,17 +358,12 @@ int main(int argc, char* argv[]) {
     (void)argc;
     (void)argv;
 
-    DIR* dir = opendir("sdmc:/config/lite-led");
-    if (dir) closedir(dir);
-    else mkdir("sdmc:/config/lite-led", 0777);
+    mkdir("sdmc:/config", 0777);
+    mkdir("sdmc:/config/lite-led", 0777);
 
     remove("sdmc:/config/lite-led/daemon.log");
     logDebug("=== Lite-LED+ Daemon Boot: model=%s ===", isLite ? "Switch Lite (Hoag)" : "Other");
 
-    // Инициализируем аппаратный PMC контроллер (для работы в глубоком сне SC7)
-    initHwLed();
-
-    // Запускаем программный контур (для активного режима с включенным экраном)
     startLiteThreadIfNeeded();
     loadPatternFromFile();
 
@@ -445,7 +374,6 @@ int main(int argc, char* argv[]) {
     bool wasSleeping = false;
 
     while (sysmoduleRunning) {
-        // 1. Проверяем сброс / смену профиля от Tesla оверлея
         FILE* resetFile = fopen("sdmc:/config/lite-led/reset", "r");
         if (resetFile) {
             fclose(resetFile);
@@ -453,7 +381,6 @@ int main(int argc, char* argv[]) {
             loadPatternFromFile();
         }
 
-        // 2. Проверяем статус подсветки экрана (LBL)
         bool screenIsOff = false;
         if (g_lblReady) {
             LblBacklightSwitchStatus blStatus = LblBacklightSwitchStatus_Enabled;
@@ -464,77 +391,47 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // 3. Детектируем пробуждение по дельте ARM-таймера (если процессор спал в SC7)
         u64 currentTick = armGetSystemTick();
         u64 elapsedNs = armTicksToNs(currentTick - lastTick);
         lastTick = currentTick;
 
         if (elapsedNs > 1500000000ULL) {
-            logDebug("Deep sleep SC7 wake detected: delta=%llu ms", (unsigned long long)(elapsedNs / 1000000ULL));
+            logDebug("SC7 wake detected: delta=%llu ms", (unsigned long long)(elapsedNs / 1000000ULL));
             wasSleeping = true;
         }
 
-        // 4. Логика перехода в сон и выхода из сна
         if (screenIsOff) {
             wasSleeping = true;
 
-            // Гасим софтверный PWM поток (ядра CPU в SC7 всё равно обесточены)
-            setLiteAnimation(LiteAnimMode_Off, 0);
-
+            // Пока CPU активен (например, погашена только подсветка), сохраняем индикацию зарядки
             PsmChargerType chargerType = PsmChargerType_Unconnected;
             psmGetChargerType(&chargerType);
-            u32 batteryCharge = 0;
-            psmGetBatteryChargePercentage(&batteryCharge);
 
-            if (chargerType != PsmChargerType_Unconnected) {
-                // Идет зарядка при погашенном экране: запускаем аппаратный PMC контроллер
-                if (g_hwLedReady) {
-                    // В аппаратном драйвере nn::led на Switch Lite (Hoag):
-                    // Mode 1: Аппаратная анимация («дыхание» PMC Breathing)
-                    // Mode 2: Постоянный статический свет (PMC Solid)
-                    int desiredMode = (batteryCharge >= 100) ? 2 : 1;
-                    if (!g_hwLedActive || g_lastHwMode != desiredMode) {
-                        Result rcMode = hwLedSetMode(desiredMode);
-                        Result rcStart = hwLedStart();
-                        g_hwLedActive = (rcStart == 0);
-                        g_lastHwMode = desiredMode;
-                        logDebug("Sleep charging: mode=%d rcMode=0x%X rcStart=0x%X batt=%d%%", 
-                                 desiredMode, rcMode, rcStart, batteryCharge);
-                    }
+            if (selectedMode == SelectedMode_Custom && chargerType != PsmChargerType_Unconnected) {
+                u32 batteryCharge = 0;
+                psmGetBatteryChargePercentage(&batteryCharge);
+                if (batteryCharge >= 100) {
+                    setLiteAnimation(LiteAnimMode_Solid, LITE_DIM_BRIGHTNESS);
+                } else {
+                    setLiteAnimation(LiteAnimMode_Breathe, LITE_DIM_BRIGHTNESS);
                 }
             } else {
-                // Без зарядки во сне диод полностью обесточен
-                if (g_hwLedReady && g_hwLedActive) {
-                    hwLedStop();
-                    g_hwLedActive = false;
-                    g_lastHwMode = 0;
-                    logDebug("Sleep charging stopped");
-                }
+                setLiteAnimation(LiteAnimMode_Off, 0);
             }
 
             svcSleepThread(100000000ULL);
             continue;
         } else if (wasSleeping) {
-            // ЭКРАН ВКЛЮЧИЛСЯ: выход из сна
             wasSleeping = false;
-            logDebug("Screen/System woke up -> disarming HW LED and rearming GPIO");
-
-            if (g_hwLedReady && g_hwLedActive) {
-                hwLedStop();
-                g_hwLedActive = false;
-                g_lastHwMode = 0;
-            }
-
-            // КРИТИЧЕСКИЙ ШАГ: принудительно возвращаем владение Pinmux шиной GPIO!
-            initLiteBackend();
+            logDebug("Wake up -> requesting GPIO reinit");
+            liteReinitRequested = true;
 
             if (wakeStep == 0) {
                 wakeStep = 1;
-                wakeStepTicks = 10; // 1.0 сек первый импульс
+                wakeStepTicks = 10;
             }
         }
 
-        // 5. Перехват нажатия кнопки Home
         bool homePressed = false;
         if (homeEventReady && R_SUCCEEDED(eventWait(&homeButtonEvent, 0))) {
             homePressed = true;
@@ -544,45 +441,38 @@ int main(int argc, char* argv[]) {
             homePressed = true;
         }
         if (homePressed) {
-            homeOverrideTicks = 10; // 1.0 сек удержание
+            homeOverrideTicks = 10;
         }
 
-        // 6. Исполнение матрицы приоритетов профиля
         if (selectedMode == SelectedMode_Custom) {
             if (homeOverrideTicks > 0) {
-                // Приоритет 1 (P1): Нажатие кнопки Home — немедленный мягкий отклик
                 homeOverrideTicks--;
-                wakeStep = 0; // Нажатие сбрасывает анимацию приветствия
+                wakeStep = 0;
                 setLiteAnimation(LiteAnimMode_Solid, LITE_DIM_BRIGHTNESS);
             } else if (wakeStep > 0) {
-                // Приоритет 2 (P2): Двойной приветственный импульс при выходе из сна
                 wakeStepTicks--;
                 if (wakeStep == 1) {
                     setLiteAnimation(LiteAnimMode_Solid, LITE_DIM_BRIGHTNESS);
-                    if (wakeStepTicks <= 0) { wakeStep = 2; wakeStepTicks = 4; } // 0.4 сек пауза
+                    if (wakeStepTicks <= 0) { wakeStep = 2; wakeStepTicks = 4; }
                 } else if (wakeStep == 2) {
                     setLiteAnimation(LiteAnimMode_Off, 0);
-                    if (wakeStepTicks <= 0) { wakeStep = 3; wakeStepTicks = 10; } // 1.0 сек импульс 2
+                    if (wakeStepTicks <= 0) { wakeStep = 3; wakeStepTicks = 10; }
                 } else if (wakeStep == 3) {
                     setLiteAnimation(LiteAnimMode_Solid, LITE_DIM_BRIGHTNESS);
                     if (wakeStepTicks <= 0) { wakeStep = 0; }
                 }
             } else {
-                // Приоритет 3 (P3): Индикация подключения зарядного устройства
                 PsmChargerType chargerType = PsmChargerType_Unconnected;
                 psmGetChargerType(&chargerType);
                 if (chargerType != PsmChargerType_Unconnected) {
                     u32 batteryCharge = 0;
                     psmGetBatteryChargePercentage(&batteryCharge);
                     if (batteryCharge >= 100) {
-                        // 100% заряд батареи: ровный тусклый свет
                         setLiteAnimation(LiteAnimMode_Solid, LITE_DIM_BRIGHTNESS);
                     } else {
-                        // Идет процесс зарядки: мягкое синусоидальное «дыхание»
                         setLiteAnimation(LiteAnimMode_Breathe, LITE_DIM_BRIGHTNESS);
                     }
                 } else {
-                    // Базовое состояние: без зарядки диод полностью выключен
                     setLiteAnimation(LiteAnimMode_Off, 0);
                 }
             }
@@ -596,7 +486,7 @@ int main(int argc, char* argv[]) {
             setLiteAnimation(LiteAnimMode_Off, 0);
         }
 
-        svcSleepThread(100000000ULL); // 100 ms
+        svcSleepThread(100000000ULL);
     }
 
     return 0;

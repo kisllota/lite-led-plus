@@ -11,7 +11,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 
 APP_TITLE	:=	Lite-LED+
 APP_AUTHOR	:=	tsarevrar
-APP_VERSION	:=	1.2.0
+APP_VERSION	:=	2.0.0
 
 TARGET		:=	lite-led-plus
 BUILD		:=	build

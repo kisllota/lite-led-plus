@@ -12,6 +12,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Fetch libultrahand
+        run: |
+          rm -rf overlay/libs/libultrahand
+          git clone --depth 1 https://github.com/ppkantorski/libultrahand.git overlay/libs/libultrahand
+
       - name: Compile with devkitpro container
         run: |
           docker run --rm -v ${{ github.workspace }}:/workspace -w /workspace devkitpro/devkita64:latest /bin/bash -c "
